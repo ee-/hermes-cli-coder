@@ -1,0 +1,9 @@
+name: hermes-cli-coder
+version: "0.1.0"
+description: "Declarative delegation router for Hermes Agent: route delegate_task entries to native subagent models or redirect coding/review tasks to external CLI agents without editing third-party skills."
+author: ee-
+requires_hermes: ">=0.22.5"
+hooks:
+  - pre_llm_call
+provides_hooks:
+  - pre_llm_call

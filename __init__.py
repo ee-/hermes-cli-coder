@@ -1,0 +1,248 @@
+"""Declarative delegation router for Hermes Agent.
+
+Combines two native Hermes seams with zero hardcoded agent names or skill lists:
+1. ``DelegationProvider`` (``delegation.backend: cli_coder``): adds a declarative
+   ``route`` enum to ``delegate_task``, allows ``mode: native`` routes to run in
+   Hermes subagents (with optional model/provider/profile overrides), and refuses
+   ``mode: redirect`` routes with actionable instructions to invoke external CLI
+   workers or skills.
+2. ``pre_llm_call`` hook (optional ``skill_bridge``): when any third-party slash
+   skill mentions subagents/delegation, appends a compact routing table to the
+   current user turn (preserving system prompt cache) so the orchestrator routes
+   correctly on the first try without modifying any third-party skill.
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+from typing import Any, Mapping
+
+from agent.delegation_provider import ROUTE_KEYS, DelegationProvider, DelegationRouteError
+
+logger = logging.getLogger(__name__)
+
+BACKEND_NAME = "cli_coder"
+_SKILL_HEADER = "[IMPORTANT: The user has invoked the "
+_SKILL_DELEGATION_RE = re.compile(r"\b(sub-?agents?|delegate_task|delegat(?:e|ion))\b", re.I)
+
+
+def _routes_of(settings: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+    raw = settings.get("routes")
+    if not isinstance(raw, Mapping):
+        return {}
+    return {
+        name.strip(): dict(spec)
+        for name, spec in raw.items()
+        if isinstance(name, str) and name.strip() and isinstance(spec, Mapping)
+    }
+
+
+def _mode_of(spec: Mapping[str, Any]) -> str:
+    return str(spec.get("mode") or "native").strip().lower()
+
+
+def _format_redirect(name: str, spec: Mapping[str, Any]) -> str:
+    parts = [
+        f"Route '{name}' is configured as an external redirect and must NOT run in native `delegate_task`."
+    ]
+    skill = str(spec.get("skill") or "").strip()
+    if skill:
+        parts.append(f"Load skill `{skill}` (`skill_view`) first.")
+    instruction = str(spec.get("instruction") or "").strip()
+    if instruction:
+        parts.append(instruction)
+    return " ".join(parts)
+
+
+def _render_routing_table(
+    routes: Mapping[str, Mapping[str, Any]],
+    *,
+    for_skill_bridge: bool = False,
+) -> str:
+    if not routes:
+        return ""
+    header = (
+        "[Delegation Routing Override — translate generic 'subagent' wording in the loaded skill above]"
+        if for_skill_bridge
+        else "\nROUTING CONTRACT (every task MUST set `route`):"
+    )
+    lines = [header]
+    for name, spec in routes.items():
+        mode = _mode_of(spec)
+        desc = str(spec.get("description") or "").strip()
+        label = f"`{name}` ({desc})" if desc else f"`{name}`"
+        if mode == "redirect":
+            skill = str(spec.get("skill") or "").strip()
+            target = f"skill `{skill}`" if skill else "the configured external worker"
+            instruction = str(spec.get("instruction") or "").strip()
+            tail = f" {instruction}" if instruction else ""
+            lines.append(f"- {label} -> DO NOT use `delegate_task`; use {target}.{tail}")
+        else:
+            lines.append(f"- {label} -> use native `delegate_task` with `route=\"{name}\"`.")
+    return "\n".join(lines)
+
+
+def _check_redirect_guards(goal: str, routes: Mapping[str, Mapping[str, Any]]) -> None:
+    if not goal:
+        return
+    for name, spec in routes.items():
+        if _mode_of(spec) != "redirect":
+            continue
+        patterns = spec.get("guard_patterns")
+        if not isinstance(patterns, list):
+            continue
+        for pat in patterns:
+            if not isinstance(pat, str) or not pat.strip():
+                continue
+            try:
+                if re.search(pat, goal, re.I):
+                    raise DelegationRouteError(
+                        f"Task goal matched redirect guard for route '{name}' but was labeled as a "
+                        f"native route: {goal[:140]!r}. {_format_redirect(name, spec)}"
+                    )
+            except re.error as exc:
+                logger.warning("cli_coder: invalid guard_pattern %r on route %r: %s", pat, name, exc)
+
+
+class CliCoderProvider(DelegationProvider):
+    """Declarative delegation backend separating native subagents from external CLI workers."""
+
+    @property
+    def name(self) -> str:
+        return BACKEND_NAME
+
+    @property
+    def display_name(self) -> str:
+        return "CLI Coder Router"
+
+    @property
+    def summary(self) -> str:
+        return "Route delegate_task entries to native models or redirect to external CLI workers/skills."
+
+    @property
+    def route_keys(self) -> tuple[str, ...]:
+        return ("mode", "description", "skill", "instruction", "guard_patterns")
+
+    def description(self, config: Mapping[str, Any]) -> str:
+        return _render_routing_table(_routes_of(self.settings(config)))
+
+    def task_parameters(self, config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
+        routes = _routes_of(self.settings(config))
+        if not routes:
+            return {}
+        desc_parts = []
+        for name, spec in routes.items():
+            mode = _mode_of(spec)
+            desc = str(spec.get("description") or "").strip()
+            desc_parts.append(f"'{name}' ({mode}: {desc})" if desc else f"'{name}' ({mode})")
+        return {
+            "route": {
+                "type": "string",
+                "enum": list(routes.keys()),
+                "description": (
+                    "REQUIRED. Classify the task shape to select its execution route: "
+                    + "; ".join(desc_parts)
+                ),
+            }
+        }
+
+    def route_task(self, task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
+        routes = _routes_of(self.settings(config))
+        if not routes:
+            raise DelegationRouteError(
+                f"No routes configured under `delegation.backends.{BACKEND_NAME}.routes` in config.yaml. "
+                "Define at least one route, or switch back with `/delegation default`."
+            )
+
+        chosen = task.get("route")
+        if not isinstance(chosen, str) or chosen not in routes:
+            valid = ", ".join(routes.keys())
+            raise DelegationRouteError(
+                f"Missing or invalid `route` (got {chosen!r}). Must be one of: {valid}."
+            )
+
+        spec = routes[chosen]
+        mode = _mode_of(spec)
+        if mode == "redirect":
+            raise DelegationRouteError(_format_redirect(chosen, spec))
+        if mode != "native":
+            raise DelegationRouteError(
+                f"Route '{chosen}' has invalid mode {mode!r} (expected 'native' or 'redirect')."
+            )
+
+        _check_redirect_guards(str(task.get("goal") or ""), routes)
+
+        override = {
+            k: v
+            for k, v in spec.items()
+            if k in ROUTE_KEYS and v is not None and v != ""
+        }
+        if "profile" in override:
+            return {
+                "profile": override["profile"],
+                "label": str(override.get("label") or chosen),
+            }
+
+        base = {
+            k: v
+            for k, v in config.items()
+            if k in ROUTE_KEYS and k not in ("service_tier", "profile")
+        }
+        return {**base, **override, "label": str(override.get("label") or chosen)}
+
+
+def _extract_text(user_message: Any) -> str:
+    if isinstance(user_message, str):
+        return user_message
+    if isinstance(user_message, list):
+        return "\n".join(
+            part.get("text", "")
+            for part in user_message
+            if isinstance(part, dict) and part.get("type") == "text"
+        )
+    return ""
+
+
+def _load_active_delegation_config() -> Mapping[str, Any]:
+    from hermes_cli.config import load_config
+
+    cfg = load_config()
+    if not isinstance(cfg, Mapping):
+        return {}
+    deleg = cfg.get("delegation")
+    return deleg if isinstance(deleg, Mapping) else {}
+
+
+def _on_pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
+    if kwargs.get("parent_session_id"):
+        return None
+    text = _extract_text(kwargs.get("user_message"))
+    if _SKILL_HEADER not in text or not _SKILL_DELEGATION_RE.search(text):
+        return None
+
+    deleg = _load_active_delegation_config()
+    raw_backend = deleg.get("backend")
+    active_backend = raw_backend.strip().lower() if isinstance(raw_backend, str) and raw_backend.strip() else "default"
+    if active_backend != BACKEND_NAME:
+        return None
+
+    backends = deleg.get("backends")
+    settings = backends.get(BACKEND_NAME) if isinstance(backends, Mapping) else None
+    if not isinstance(settings, Mapping):
+        return None
+
+    bridge = settings.get("skill_bridge")
+    if isinstance(bridge, Mapping) and bridge.get("enabled") is False:
+        return None
+
+    routes = _routes_of(settings)
+    if not any(_mode_of(spec) == "redirect" for spec in routes.values()):
+        return None
+
+    return {"context": _render_routing_table(routes, for_skill_bridge=True)}
+
+
+def register(ctx: Any) -> None:
+    ctx.register_delegation_provider(CliCoderProvider())
+    ctx.register_hook("pre_llm_call", _on_pre_llm_call)

@@ -1,0 +1,22 @@
+# Example: Pure native multi-model routing (no external CLI workers)
+plugins:
+  enabled:
+    - hermes-cli-coder
+
+delegation:
+  backend: cli_coder
+  backends:
+    cli_coder:
+      routes:
+        fast:
+          mode: native
+          provider: openrouter
+          model: google/gemini-3-flash-preview
+          description: "Quick lookups, summarization, and low-stakes checks."
+
+        deep:
+          mode: native
+          provider: anthropic
+          model: claude-opus-4-6
+          reasoning_effort: high
+          description: "Complex reasoning, design critique, and root-cause debugging."

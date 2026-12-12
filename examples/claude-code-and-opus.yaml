@@ -1,0 +1,32 @@
+# Example: Claude Code CLI for implementation + native Opus for review + native fast model for exploration
+plugins:
+  enabled:
+    - hermes-cli-coder
+
+delegation:
+  backend: cli_coder
+  backends:
+    cli_coder:
+      skill_bridge:
+        enabled: true
+      routes:
+        explore:
+          mode: native
+          provider: openrouter
+          model: google/gemini-3-flash-preview
+          description: "Fast web search, docs lookup, and read-only codebase exploration."
+
+        implement:
+          mode: redirect
+          description: "Code edits, refactoring, and test implementation in a git worktree."
+          skill: claude-code
+          instruction: "Run `claude -p` in an isolated git worktree via `terminal`."
+          guard_patterns:
+            - '\b(implement\s+(ticket|issue|feature|#\d+)|write\s+(the\s+)?(code|tests?)|git\s+commit)\b'
+
+        review:
+          mode: native
+          provider: anthropic
+          model: claude-opus-4-6
+          reasoning_effort: high
+          description: "Deep code review, architecture critique, and hard debugging."

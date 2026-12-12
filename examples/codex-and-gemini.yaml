@@ -1,0 +1,34 @@
+# Example: Hermes native research + DeepSeek Codex for coding + Gemini Antigravity for review
+plugins:
+  enabled:
+    - hermes-cli-coder
+
+delegation:
+  backend: cli_coder
+  backends:
+    cli_coder:
+      skill_bridge:
+        enabled: true
+      routes:
+        research:
+          mode: native
+          description: "Web/docs research, read-only codebase exploration, tracker ops, git merges."
+
+        code:
+          mode: redirect
+          description: "Writing/editing code, tests, refactoring, bugfixes in a git worktree."
+          skill: deepseek-codex
+          instruction: >-
+            Create a worktree under `<repo>/.worktrees/<name>`, inline acceptance/TDD rules in the
+            prompt file (CLI workers have no Hermes `Skill` tool), and run `codex_run.py` via
+            `terminal` (`background=true, notify_on_complete=true` for parallel/long runs).
+          guard_patterns:
+            - '\b(implement\s+(ticket|issue|feature|endpoint|module|fix|#\d+)|write\s+(the\s+)?(code|implementation|unit\s+tests?|integration\s+tests?)|git\s+commit|fix\s+(the\s+)?(bug|failing\s+tests?|review\s+findings))\b'
+
+        review:
+          mode: redirect
+          description: "Code review, spec/architecture critique, security audit, hard debugging."
+          skill: gemini-agy
+          instruction: "Run `agy_run.py` via `terminal` (read-only by default; parallel for multi-axis review)."
+          guard_patterns:
+            - '\b(code[- ]review|two-axis\s+review|review\s+the\s+(diff|pr|branch|changes)|security\s+audit)\b'
