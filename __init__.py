@@ -24,7 +24,7 @@ logger = logging.getLogger(__name__)
 
 BACKEND_NAME = "cli_coder"
 _SKILL_HEADER = "[IMPORTANT: The user has invoked the "
-_SKILL_DELEGATION_RE = re.compile(r"\b(sub-?agents?|delegate_task|delegat(?:e|ion))\b", re.I)
+_SKILL_DELEGATION_RE = re.compile(r"\b(sub[- ]?agents?|delegate_task|delegat(?:es?|ed|ing|ions?))\b", re.I)
 
 
 def _routes_of(settings: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
@@ -39,17 +39,20 @@ def _routes_of(settings: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _mode_of(spec: Mapping[str, Any]) -> str:
-    return str(spec.get("mode") or "native").strip().lower()
+    return str(spec.get("mode", "native")).strip().lower()
+
+
+def _redirect_fields(spec: Mapping[str, Any]) -> tuple[str, str]:
+    return str(spec.get("skill") or "").strip(), str(spec.get("instruction") or "").strip()
 
 
 def _format_redirect(name: str, spec: Mapping[str, Any]) -> str:
     parts = [
         f"Route '{name}' is configured as an external redirect and must NOT run in native `delegate_task`."
     ]
-    skill = str(spec.get("skill") or "").strip()
+    skill, instruction = _redirect_fields(spec)
     if skill:
         parts.append(f"Load skill `{skill}` (`skill_view`) first.")
-    instruction = str(spec.get("instruction") or "").strip()
     if instruction:
         parts.append(instruction)
     return " ".join(parts)
@@ -73,13 +76,14 @@ def _render_routing_table(
         desc = str(spec.get("description") or "").strip()
         label = f"`{name}` ({desc})" if desc else f"`{name}`"
         if mode == "redirect":
-            skill = str(spec.get("skill") or "").strip()
+            skill, instruction = _redirect_fields(spec)
             target = f"skill `{skill}`" if skill else "the configured external worker"
-            instruction = str(spec.get("instruction") or "").strip()
             tail = f" {instruction}" if instruction else ""
             lines.append(f"- {label} -> DO NOT use `delegate_task`; use {target}.{tail}")
-        else:
+        elif mode == "native":
             lines.append(f"- {label} -> use native `delegate_task` with `route=\"{name}\"`.")
+        else:
+            lines.append(f"- {label} -> invalid mode, do not use.")
     return "\n".join(lines)
 
 
@@ -189,6 +193,10 @@ class CliCoderProvider(DelegationProvider):
             for k, v in config.items()
             if k in ROUTE_KEYS and k not in ("service_tier", "profile")
         }
+        # Endpoint credentials and transport options belong to one connection.
+        if any(key in override and override[key] != base.get(key) for key in ("provider", "base_url")):
+            for key in ("base_url", "api_key", "api_mode", "request_overrides"):
+                base.pop(key, None)
         return {**base, **override, "label": str(override.get("label") or chosen)}
 
 
@@ -214,6 +222,23 @@ def _load_active_delegation_config() -> Mapping[str, Any]:
     return deleg if isinstance(deleg, Mapping) else {}
 
 
+def _session_backend(session_id: str) -> str | None:
+    if not session_id:
+        return None
+    try:
+        from persistence_assembly import open_persistence_reader, profile_scope
+
+        with open_persistence_reader(profile_scope().profile_dir, patience_s=0.1) as store:
+            record = store.sessions.get(session_id)
+            pin = record.tool_pin if record else None
+            if isinstance(pin, Mapping):
+                return pin.get("delegation_backend")
+    except Exception:
+        # Older Hermes versions and ephemeral sessions may have no readable pin.
+        logger.debug("Cannot read session delegation backend", exc_info=True)
+    return None
+
+
 def _on_pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
     if kwargs.get("parent_session_id"):
         return None
@@ -222,16 +247,12 @@ def _on_pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         return None
 
     deleg = _load_active_delegation_config()
-    raw_backend = deleg.get("backend")
+    raw_backend = _session_backend(kwargs.get("session_id", "")) or deleg.get("backend")
     active_backend = raw_backend.strip().lower() if isinstance(raw_backend, str) and raw_backend.strip() else "default"
     if active_backend != BACKEND_NAME:
         return None
 
-    backends = deleg.get("backends")
-    settings = backends.get(BACKEND_NAME) if isinstance(backends, Mapping) else None
-    if not isinstance(settings, Mapping):
-        return None
-
+    settings = CliCoderProvider().settings(deleg)
     bridge = settings.get("skill_bridge")
     if isinstance(bridge, Mapping) and bridge.get("enabled") is False:
         return None

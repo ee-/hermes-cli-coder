@@ -240,3 +240,31 @@ def test_register_wires_provider_and_hook():
     assert len(providers) == 1
     assert providers[0].name == "cli_coder"
     assert hooks == [("pre_llm_call", plugin._on_pre_llm_call)]
+
+
+@pytest.mark.parametrize("mode", [False, None, 0, "", " "])
+def test_explicit_invalid_mode_is_refused(mode):
+    cfg = {"backends": {"cli_coder": {"routes": {"x": {"mode": mode}}}}}
+    with pytest.raises(DelegationRouteError, match="invalid mode"):
+        plugin.CliCoderProvider().route_task({"route": "x"}, cfg)
+
+
+def test_connection_overrides_do_not_mix_credentials():
+    connection = dict(base_url="https://old.invalid", api_key="old", api_mode="old", request_overrides={"x": 1})
+    routes = {"same": {}, "other": {"provider": "other"}, "new": {"base_url": "https://new.invalid", "api_key": "new"}}
+    cfg = dict(connection, provider="original", backends={"cli_coder": {"routes": routes}})
+    route = plugin.CliCoderProvider().route_task
+    assert route({"route": "same"}, cfg) == dict(connection, provider="original", label="same")
+    assert route({"route": "other"}, cfg) == {"provider": "other", "label": "other"}
+    assert route({"route": "new"}, cfg) == dict(routes["new"], provider="original", label="new")
+
+
+@pytest.mark.parametrize("word", ["delegates", "delegating", "delegated", "sub agent"])
+def test_bridge_uses_session_backend_before_saved_config(word):
+    msg = plugin._SKILL_HEADER + '"foo" skill]\n' + word
+    for saved, pinned in [("default", "cli_coder"), ("cli_coder", "default")]:
+        with patch.object(plugin, "_load_active_delegation_config", return_value=dict(SAMPLE_CONFIG, backend=saved)), \
+             patch.object(plugin, "_session_backend", return_value=pinned) as lookup:
+            result = plugin._on_pre_llm_call(user_message=msg, session_id="s")
+            lookup.assert_called_once_with("s")
+            assert bool(result) == (pinned == "cli_coder")
