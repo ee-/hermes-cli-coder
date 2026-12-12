@@ -33,7 +33,8 @@ delegation:
 Each task must select a configured `route`.
 
 - `native` (default) runs in Hermes. Set `provider` and `model` to override defaults, or `profile` to use a separate Hermes profile.
-- `redirect` refuses native execution and returns the instruction to the calling agent. The plugin never launches a CLI itself. Optional `guard_patterns` match native task goals case-insensitively.
+- `redirect` refuses native execution and returns the instruction (and optional `skill` name to load) to the calling agent. The plugin never launches a CLI itself. Optional `guard_patterns` match native task goals case-insensitively.
+- `skill_bridge` (`enabled: true` by default) appends the routing table to slash-invoked skill turns that mention subagents or delegation whenever redirect routes exist. Set `skill_bridge.enabled: false` to turn it off.
 
 See [examples](examples/) for more configurations. To disable routing, set `delegation.backend` to `default` and start a new session.
 

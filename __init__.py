@@ -23,6 +23,10 @@ from agent.delegation_provider import ROUTE_KEYS, DelegationProvider, Delegation
 logger = logging.getLogger(__name__)
 
 BACKEND_NAME = "cli_coder"
+_MODE_NATIVE = "native"
+_MODE_REDIRECT = "redirect"
+_VALID_MODES = frozenset((_MODE_NATIVE, _MODE_REDIRECT))
+_CONNECTION_KEYS = ("provider", "model", "base_url", "api_key", "api_mode", "request_overrides")
 _SKILL_HEADER = "[IMPORTANT: The user has invoked the "
 _SKILL_DELEGATION_RE = re.compile(r"\b(sub[- ]?agents?|delegate_task|delegat(?:es?|ed|ing|ions?))\b", re.I)
 
@@ -39,7 +43,7 @@ def _routes_of(settings: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def _mode_of(spec: Mapping[str, Any]) -> str:
-    return str(spec.get("mode", "native")).strip().lower()
+    return str(spec.get("mode", _MODE_NATIVE)).strip().lower()
 
 
 def _redirect_fields(spec: Mapping[str, Any]) -> tuple[str, str]:
@@ -75,12 +79,12 @@ def _render_routing_table(
         mode = _mode_of(spec)
         desc = str(spec.get("description") or "").strip()
         label = f"`{name}` ({desc})" if desc else f"`{name}`"
-        if mode == "redirect":
+        if mode == _MODE_REDIRECT:
             skill, instruction = _redirect_fields(spec)
             target = f"skill `{skill}`" if skill else "the configured external worker"
             tail = f" {instruction}" if instruction else ""
             lines.append(f"- {label} -> DO NOT use `delegate_task`; use {target}.{tail}")
-        elif mode == "native":
+        elif mode == _MODE_NATIVE:
             lines.append(f"- {label} -> use native `delegate_task` with `route=\"{name}\"`.")
         else:
             lines.append(f"- {label} -> invalid mode, do not use.")
@@ -91,7 +95,7 @@ def _check_redirect_guards(goal: str, routes: Mapping[str, Mapping[str, Any]]) -
     if not goal:
         return
     for name, spec in routes.items():
-        if _mode_of(spec) != "redirect":
+        if _mode_of(spec) != _MODE_REDIRECT:
             continue
         patterns = spec.get("guard_patterns")
         if not isinstance(patterns, list):
@@ -133,17 +137,18 @@ class CliCoderProvider(DelegationProvider):
 
     def task_parameters(self, config: Mapping[str, Any]) -> dict[str, dict[str, Any]]:
         routes = _routes_of(self.settings(config))
-        if not routes:
+        valid_routes = {name: spec for name, spec in routes.items() if _mode_of(spec) in _VALID_MODES}
+        if not valid_routes:
             return {}
         desc_parts = []
-        for name, spec in routes.items():
+        for name, spec in valid_routes.items():
             mode = _mode_of(spec)
             desc = str(spec.get("description") or "").strip()
             desc_parts.append(f"'{name}' ({mode}: {desc})" if desc else f"'{name}' ({mode})")
         return {
             "route": {
                 "type": "string",
-                "enum": list(routes.keys()),
+                "enum": list(valid_routes.keys()),
                 "description": (
                     "REQUIRED. Classify the task shape to select its execution route: "
                     + "; ".join(desc_parts)
@@ -156,7 +161,7 @@ class CliCoderProvider(DelegationProvider):
         if not routes:
             raise DelegationRouteError(
                 f"No routes configured under `delegation.backends.{BACKEND_NAME}.routes` in config.yaml. "
-                "Define at least one route, or switch back with `/delegation default`."
+                "Define at least one route, or switch back with `/delegation default` and start a new session."
             )
 
         chosen = task.get("route")
@@ -168,9 +173,9 @@ class CliCoderProvider(DelegationProvider):
 
         spec = routes[chosen]
         mode = _mode_of(spec)
-        if mode == "redirect":
+        if mode == _MODE_REDIRECT:
             raise DelegationRouteError(_format_redirect(chosen, spec))
-        if mode != "native":
+        if mode != _MODE_NATIVE:
             raise DelegationRouteError(
                 f"Route '{chosen}' has invalid mode {mode!r} (expected 'native' or 'redirect')."
             )
@@ -193,9 +198,9 @@ class CliCoderProvider(DelegationProvider):
             for k, v in config.items()
             if k in ROUTE_KEYS and k not in ("service_tier", "profile")
         }
-        # Endpoint credentials and transport options belong to one connection.
+        # Provider, model, endpoint, and credentials belong to one connection.
         if any(key in override and override[key] != base.get(key) for key in ("provider", "base_url")):
-            for key in ("base_url", "api_key", "api_mode", "request_overrides"):
+            for key in _CONNECTION_KEYS:
                 base.pop(key, None)
         return {**base, **override, "label": str(override.get("label") or chosen)}
 
@@ -258,7 +263,7 @@ def _on_pre_llm_call(**kwargs: Any) -> dict[str, str] | None:
         return None
 
     routes = _routes_of(settings)
-    if not any(_mode_of(spec) == "redirect" for spec in routes.values()):
+    if not any(_mode_of(spec) == _MODE_REDIRECT for spec in routes.values()):
         return None
 
     return {"context": _render_routing_table(routes, for_skill_bridge=True)}
