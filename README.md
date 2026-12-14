@@ -42,16 +42,8 @@ See [examples](examples/) for more configurations. To disable routing, set `dele
 
 [MIT](LICENSE)
 
-## Worker access
+## Worker tools
 
-[Access example](examples/access.yaml) · [Runtime boundaries and validation](docs/worker-access.md)
-
-Set `delegation.backends.cli_coder.access_mode` to `sandbox` (default) or `full_access`.
-A native route with a `full_access_profile` selects that separate operator-provisioned
-profile in full mode and its normal `profile` otherwise. Unpaired routes keep their
-existing policy. A task cannot change modes. Start new sessions after changing policy.
-
-The switch selects profiles. Configure the actual network, filesystem, approval and
-tool policy in both profiles before use. The router never grants OS privileges or
-copies secrets. Keep both profiles isolated from the gateway's credentials.
-A connected profile can mount approved MCP tools while retaining its terminal sandbox.
+Routes use the configured profile directly. Network and credential policy belong
+to the worker runtime. The optional [public web adapter](docs/worker-access.md)
+adds search and page extraction without duplicating profiles or sharing login files.
