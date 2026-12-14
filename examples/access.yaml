@@ -1,0 +1,20 @@
+# Merge into the trusted parent config. Use your own provisioned profile names.
+delegation:
+  backend: cli_coder
+  worktree_isolation: true
+  subagent_auto_approve: false
+  backends:
+    cli_coder:
+      access_mode: sandbox
+      routes:
+        coder:
+          profile: deepseek
+          full_access_profile: deepseek-connected
+          description: "Scoped implementation and tests. Request missing authenticated inputs from the parent."
+        expert:
+          profile: gemini
+          full_access_profile: gemini-connected
+          description: >-
+            Owner-authorized analysis. Research is read-only. Use built-in search or approved
+            web tools for public evidence. A shell DNS failure does not prove search is unavailable.
+            Report missing evidence to the parent. Never request credentials.

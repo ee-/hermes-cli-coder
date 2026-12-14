@@ -309,3 +309,40 @@ def test_bridge_uses_session_backend_before_saved_config(saved, pinned):
         result = plugin._on_pre_llm_call(user_message=msg, session_id="s")
         lookup.assert_called_once_with("s")
         assert bool(result) == (pinned == "cli_coder")
+
+
+@pytest.mark.parametrize("mode,expected", [(None, "isolated"), ("sandbox", "isolated"), ("full_access", "online")])
+def test_operator_access_switch(mode, expected):
+    settings = {"routes": {
+        "worker": {"profile": "isolated", "full_access_profile": "online", "api_key": "sentinel"},
+        "fixed": {"profile": "fixed"},
+    }}
+    if mode:
+        settings["access_mode"] = mode
+    config = {"backends": {"cli_coder": settings}}
+    provider = plugin.CliCoderProvider()
+    assert list(provider.task_parameters(config)) == ["route"]
+    assert "online" not in provider.description(config)
+    task = {"route": "worker", "profile": "evil", "access_mode": "full_access", "full_access_profile": "evil"}
+    assert provider.route_task(task, config) == {"profile": expected, "label": "worker"}
+    assert provider.route_task({"route": "fixed"}, config) == {"profile": "fixed", "label": "fixed"}
+
+
+@pytest.mark.parametrize("bad", [False, "full", "Full_access", None, {}])
+def test_access_mode_typos_refuse_routing(bad):
+    config = {"backends": {"cli_coder": {"access_mode": bad, "routes": {"x": {}}}}}
+    with pytest.raises(DelegationRouteError, match="access_mode"):
+        plugin.CliCoderProvider().route_task({"route": "x"}, config)
+
+
+@pytest.mark.parametrize("spec", [
+    {"full_access_profile": "online"},
+    {"profile": "same", "full_access_profile": "same"},
+    {"profile": "safe", "full_access_profile": False},
+    {"profile": "safe", "full_access_profile": " "},
+    {"mode": "redirect", "profile": "safe", "full_access_profile": "online"},
+])
+def test_invalid_access_pair_refused(spec):
+    config = {"backends": {"cli_coder": {"routes": {"x": spec}}}}
+    with pytest.raises(DelegationRouteError, match="full_access_profile"):
+        plugin.CliCoderProvider().route_task({"route": "x"}, config)

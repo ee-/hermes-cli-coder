@@ -46,6 +46,23 @@ def _mode_of(spec: Mapping[str, Any]) -> str:
     return str(spec.get("mode", _MODE_NATIVE)).strip().lower()
 
 
+def _access_profile(settings: Mapping[str, Any], spec: Mapping[str, Any]) -> str | None:
+    """Resolve an opt-in pair of operator-managed profiles, never a task argument."""
+    mode = settings.get("access_mode", "sandbox")
+    if mode not in ("sandbox", "full_access"):
+        raise DelegationRouteError("cli_coder.access_mode must be sandbox or full_access.")
+    if "full_access_profile" not in spec:
+        return None
+    names = (spec.get("profile"), spec["full_access_profile"])
+    if (_mode_of(spec) != _MODE_NATIVE or
+            not all(isinstance(n, str) and n.strip() == n and n for n in names)
+            or names[0] == names[1]):
+        raise DelegationRouteError(
+            "An access switch requires distinct profile and full_access_profile names on a native route."
+        )
+    return names[1] if mode == "full_access" else names[0]
+
+
 def _redirect_fields(spec: Mapping[str, Any]) -> tuple[str, str]:
     return str(spec.get("skill") or "").strip(), str(spec.get("instruction") or "").strip()
 
@@ -130,7 +147,7 @@ class CliCoderProvider(DelegationProvider):
 
     @property
     def route_keys(self) -> tuple[str, ...]:
-        return ("mode", "description", "skill", "instruction", "guard_patterns")
+        return ("mode", "description", "skill", "instruction", "guard_patterns", "full_access_profile")
 
     def description(self, config: Mapping[str, Any]) -> str:
         return _render_routing_table(_routes_of(self.settings(config)))
@@ -157,7 +174,8 @@ class CliCoderProvider(DelegationProvider):
         }
 
     def route_task(self, task: Mapping[str, Any], config: Mapping[str, Any]) -> dict[str, Any]:
-        routes = _routes_of(self.settings(config))
+        settings = self.settings(config)
+        routes = _routes_of(settings)
         if not routes:
             raise DelegationRouteError(
                 f"No routes configured under `delegation.backends.{BACKEND_NAME}.routes` in config.yaml. "
@@ -172,6 +190,7 @@ class CliCoderProvider(DelegationProvider):
             )
 
         spec = routes[chosen]
+        profile = _access_profile(settings, spec)
         mode = _mode_of(spec)
         if mode == _MODE_REDIRECT:
             raise DelegationRouteError(_format_redirect(chosen, spec))
@@ -187,9 +206,9 @@ class CliCoderProvider(DelegationProvider):
             for k, v in spec.items()
             if k in ROUTE_KEYS and v is not None and v != ""
         }
-        if "profile" in override:
+        if profile or "profile" in override:
             return {
-                "profile": override["profile"],
+                "profile": profile or override["profile"],
                 "label": str(override.get("label") or chosen),
             }
 
