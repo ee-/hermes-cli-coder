@@ -1,0 +1,15 @@
+[
+  {
+    "usage": "/usr/bin/gh pr list --repo OWNER/REPO --state open --json number,state,headRefOid,isDraft,mergeable,mergeStateStatus",
+    "pattern": ["/usr/bin/gh","pr","list","--repo","[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*","--state","open","--json","number,state,headRefOid,isDraft,mergeable,mergeStateStatus"],
+    "result": "json_fields",
+    "fields": ["number","state","headRefOid","isDraft","mergeable","mergeStateStatus"],
+    "read_files": [".config/gh/hosts.yml",".config/gh/config.yml"]
+  },
+  {
+    "usage": "/usr/bin/gh pr merge NUMBER --repo OWNER/REPO --merge --match-head-commit SHA40",
+    "pattern": ["/usr/bin/gh","pr","merge","[1-9][0-9]*","--repo","[A-Za-z0-9][A-Za-z0-9-]*/[A-Za-z0-9_][A-Za-z0-9_.-]*","--merge","--match-head-commit","[a-f0-9]{40}"],
+    "result": "exit_only",
+    "read_files": [".config/gh/hosts.yml",".config/gh/config.yml"]
+  }
+]

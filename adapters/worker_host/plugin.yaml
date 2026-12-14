@@ -1,0 +1,7 @@
+name: worker-host
+version: "0.1.0"
+description: "Expose the configured worker's restricted MCP operations in native Hermes turns."
+provides_tools:
+  - public_get
+  - host_cli
+  - host_plan
